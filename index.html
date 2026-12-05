@@ -73,6 +73,12 @@ button:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
 .stop { background: var(--panel); color: var(--ink); display: none; }
 .stop i { width: 16px; height: 16px; background: var(--red); }
 .live .go, .mono .go { display: none; } .live .stop { display: flex; }
+#connect { display: none; } .nolink #connect { display: flex; } .nolink #start { display: none; }
+.live #connect, .mono #connect { display: none; }
+.nobt { border: 2px solid var(--yellow); padding: 16px; display: none; flex-direction: column; gap: 12px; }
+.nobt p { margin: 0; font-size: 15px; line-height: 21px; } .nobt p + p { color: var(--dim); }
+.nobt-on .nobt { display: flex; } .nobt-on #connect, .nobt-on #start { display: none; }
+.chip.bad { background: var(--red); color: var(--ground); }
 .pair { display: none; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .pair .big { font-size: 20px; }
 .mono .pair { display: grid; }
@@ -81,22 +87,28 @@ button:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
 </style>
 </head>
 <body>
-<main id="app" class="ready">
+<main id="app" class="ready nolink">
   <header>
     <h1 class="px">plush mic</h1>
-    <span class="status px" id="status"><i></i><span id="statusText">v0.1</span></span>
+    <span class="status px" id="status"><i></i><span id="statusText">v0.2</span></span>
   </header>
 
   <section class="route" aria-label="Audio route">
     <div class="row"><span class="k px">in</span><span class="v px" id="inName">iphone mic</span><span class="px" id="inRate" style="color: var(--dim)"></span></div>
     <div class="dash"></div>
-    <div class="row"><span class="k px">out</span><span class="v px">fm-1</span><span class="chip px" id="outChip">checked on start</span></div>
+    <div class="row"><span class="k px">out</span><span class="v px" id="outName">fm-1</span><span class="chip px" id="outChip">not connected</span></div>
+  </section>
+
+  <section class="nobt" aria-live="polite">
+    <span class="px" style="color: var(--yellow)">no bluetooth here</span>
+    <p>This browser can’t talk to Bluetooth devices. Safari can’t on any iPhone.</p>
+    <p>Open this page in the WebBLE app (a Safari extension) or in Bluefy, then come back to step 1.</p>
   </section>
 
   <section class="warning" aria-live="polite">
     <span class="px" style="color: var(--yellow)">call quality</span>
-    <p>iOS switched to the Bluetooth headset mode: mono, about 16 kHz. Anything you sample now will sound thin.</p>
-    <p>This page can’t change that route. Forget the FM-1 in Bluetooth settings and pair it again, or use the native app, which can force stereo.</p>
+    <p>The mic is a Bluetooth headset in call mode: mono, about 16 kHz. Anything you sample now will sound thin.</p>
+    <p>Disconnect the headset to use the iPhone’s own mic, then try again.</p>
   </section>
 
   <section class="meter" aria-label="Input level">
@@ -109,9 +121,9 @@ button:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
   <div class="well"><canvas id="wave" aria-hidden="true"></canvas><span class="px">no signal</span></div>
 
   <div class="steps">
-    <p><span class="px">1</span><span>Pair the FM-1 in iPhone Bluetooth settings and play something to check it.</span></p>
-    <p><span class="px">2</span><span>Tap start and allow the microphone.</span></p>
-    <p><span class="px">3</span><span>Arm a tape track on the FM-1 and record.</span></p>
+    <p><span class="px">1</span><span>On the FM-1: settings › INPUT › PHONE (K2). Wait for WAITING.</span></p>
+    <p><span class="px">2</span><span>Tap connect and pick the FM-1. Its INPUT row says LINKED.</span></p>
+    <p><span class="px">3</span><span>Tap start and allow the mic, then arm a tape track and record.</span></p>
   </div>
 
   <div class="cells-grid">
@@ -121,6 +133,7 @@ button:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
 
   <div class="grow"></div>
 
+  <button class="big go px" id="connect">connect</button>
   <button class="big go px" id="start">start</button>
   <button class="big stop px" id="stop"><i></i>stop</button>
   <div class="pair">
@@ -132,33 +145,225 @@ button:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
 
 <script>
 'use strict';
+/* plush mic v0.2: the iPhone's mic to plush fm on the FM-1, over Bluetooth.
+   The FM-1 side and the protocol: plush-fm/plush-alpha, firmware/core/pf_mic.h and
+   docs/plush-mic-bluetooth.md §3.2. In short: the mic is summed to mono, resampled to
+   the FM-1's tape rate, cut into 10 ms frames, encoded as LC3 (lc3enc.wasm, liblc3) and
+   written as plush SysEx (F0 7D 50 46 cmd, 7-bit packed) to the FM-1's Bluetooth MIDI
+   characteristic. */
 const $ = id => document.getElementById(id);
 const app = $('app');
 const CELLS = 30, GAINS = [-6, 0, 6, 12];
+const MIDI_SVC = '03b80e5a-ede8-4b33-a751-6ce34ec4c700';
+const MIDI_IO = '7772e5db-3868-4112-a1a9-f2669d106bf3';
+const HDR = [0x7D, 0x50, 0x46];
+const C_HELLO = 0x10, C_AUDIO = 0x11, C_BYE = 0x12, R_INFO = 0x50;
+const RATES = [16000, 24000, 32000, 48000];
+const MAX_QUEUE = 8;                     /* messages waiting for the radio (~160 ms): older ones are dropped */
 
-/* meters */
+/* ---- small helpers ------------------------------------------------------- */
+const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(b) { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC_T[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function pack7(src) {                    /* as pf_xfer_pack7: a byte of high bits, then the 7 low parts */
+  const out = [];
+  for (let i = 0; i < src.length; i += 7) {
+    const k = Math.min(7, src.length - i); let hi = 0;
+    for (let j = 0; j < k; j++) hi |= (src[i + j] >> 7) << j;
+    out.push(hi); for (let j = 0; j < k; j++) out.push(src[i + j] & 0x7F);
+  }
+  return out;
+}
+function unpack7(src) {
+  const out = [];
+  for (let i = 0; i < src.length; i += 8) { const hi = src[i]; for (let j = 1; j < 8 && i + j < src.length; j++) out.push(src[i + j] | ((hi >> (j - 1)) & 1) << 7); }
+  return out;
+}
+function sysex(cmd, body) { return [0xF0, ...HDR, cmd, ...pack7(body || []), 0xF7]; }
+/* A SysEx frame as Bluetooth MIDI packets of at most max bytes: header and timestamp
+   before F0 and before F7; continuation packets carry the header and data only. */
+function blePackets(frame, max) {
+  const ts = Math.floor(performance.now()) & 0x1FFF, hdr = 0x80 | (ts >> 7 & 0x3F), tsl = 0x80 | (ts & 0x7F);
+  const data = frame.slice(1, -1), pk = []; let cur = [hdr, tsl, 0xF0];
+  for (const b of data) { if (cur.length >= max) { pk.push(cur); cur = [hdr]; } cur.push(b); }
+  if (cur.length + 2 > max) { pk.push(cur); cur = [hdr]; }
+  cur.push(tsl, 0xF7); pk.push(cur);
+  return pk.map(p => new Uint8Array(p));
+}
+
+/* ---- meters, waveform (as v0.1) ----------------------------------------- */
 const meters = [$('mL'), $('mR')].map(el => { for (let i = 0; i < CELLS; i++) el.appendChild(document.createElement('b')); return [...el.children]; });
 const cellCol = i => i < 21 ? '#7ef0c8' : i < 27 ? '#ffd166' : '#ff6b6b';
-function drawMeter(cells, frac) {
-  const n = Math.round(frac * CELLS);
-  for (let i = 0; i < CELLS; i++) cells[i].style.background = i < n ? cellCol(i) : '';
+function drawMeter(cells, frac) { const n = Math.round(frac * CELLS); for (let i = 0; i < CELLS; i++) cells[i].style.background = i < n ? cellCol(i) : ''; }
+const dbToFrac = db => Math.max(0, Math.min(1, (db + 60) / 60));
+const cv = $('wave'), g = cv.getContext('2d');
+function sizeWave() { const r = cv.getBoundingClientRect(); cv.width = Math.max(1, Math.round(r.width / 2)); cv.height = Math.max(1, Math.round(r.height / 2)); }
+function clearWave() { S.wave = []; g.clearRect(0, 0, cv.width, cv.height); }
+function drawWave() {
+  const W = cv.width, H = cv.height, n = Math.floor((W - 12) / 2), mid = H >> 1;
+  g.clearRect(0, 0, W, H);
+  const xs = S.wave.slice(-n), x0 = W - 6 - xs.length * 2;
+  for (let k = 0; k < xs.length; k++) {
+    const v = xs[k];
+    if (v < 0) { g.fillStyle = '#ff6b6b'; g.fillRect(x0 + k * 2, mid - 1, 1, 2); continue; }   /* a dropped message */
+    const h = Math.max(1, Math.round(Math.min(1, v) * (mid - 4)));
+    g.fillStyle = k >= xs.length - 6 ? '#7ef0c8' : '#9a9a9a';
+    g.fillRect(x0 + k * 2, mid - h, 1, h * 2);
+  }
 }
-const dbToFrac = db => Math.max(0, Math.min(1, (db + 60) / 60));    /* -60 dB .. 0 dB */
 
-/* state */
-const S = { raw: true, gainIx: 1, stream: null, ctx: null, gainNode: null, an: [], mono: false,
-  wake: null, raf: 0, wave: [], hold: -Infinity, holdAt: 0, ignoreHfp: false };
+/* ---- state ---------------------------------------------------------------- */
+const S = { raw: true, gainIx: 1, stream: null, ctx: null, gainNode: null, node: null, an: [], mono: false, wake: null,
+  raf: 0, wave: [], hold: -Infinity, holdAt: 0, ignoreHfp: false,
+  dev: null, chr: null, info: null, helloT: 0, rx: [], rxOn: false,
+  lc3: null, frameN: 0, frames: [], seq: 0, queue: [], pumping: false, maxPkt: 180,
+  sent: 0, dropped: 0, lastStat: 0 };
 
-function setMode(m, text) {
-  app.className = m;
-  $('statusText').textContent = m === 'ready' ? 'v0.1' : 'live';
-  if (text !== undefined) foot(text);
-}
 function foot(text, err = false) { $('foot').textContent = text; $('foot').classList.toggle('err', err); }
+function mode(m) {
+  app.classList.remove('ready', 'live', 'mono'); app.classList.add(m);
+  $('statusText').textContent = m === 'ready' ? 'v0.2' : 'live';
+}
+function outChip(text, cls) { const c = $('outChip'); c.textContent = text; c.className = 'chip px' + (cls ? ' ' + cls : ''); }
+function showLink() {
+  app.classList.toggle('nolink', !S.chr);
+  if (!S.chr) { outChip('not connected'); return; }
+  if (!S.info) { outChip('asking…'); return; }
+  if (S.info.ready !== 0) { outChip('set input', 'warn'); return; }
+  outChip(S.stream ? 'streaming' : 'connected', S.stream ? 'ok' : '');
+}
 
-/* the route: on iOS the built-in mic shows up as "iPhone Microphone"; when a
-   Bluetooth device takes the mic (HFP, the headset profile) the label names
-   it and the rate drops to 8 or 16 kHz. */
+/* ---- the encoder ---------------------------------------------------------- */
+async function loadLc3() {
+  if (S.lc3) return S.lc3;
+  const r = await fetch('lc3enc.wasm');
+  if (!r.ok) throw new Error('lc3enc.wasm: ' + r.status);
+  const { instance } = await WebAssembly.instantiate(await r.arrayBuffer(), {});
+  S.lc3 = instance.exports;
+  return S.lc3;
+}
+
+/* ---- Bluetooth ------------------------------------------------------------ */
+function onNotify(e) {                   /* Bluetooth MIDI packets in: SysEx back together */
+  const d = new Uint8Array(e.target.value.buffer);
+  for (let i = 1; i < d.length; i++) {
+    const b = d[i];
+    if ((b & 0x80) && i + 1 < d.length && (d[i + 1] & 0x80)) continue;   /* a timestamp before a status */
+    if (b === 0xF0) { S.rx = []; S.rxOn = true; continue; }
+    if (b === 0xF7) { if (S.rxOn) frameIn(S.rx); S.rxOn = false; continue; }
+    if (b & 0x80) { S.rxOn = false; continue; }
+    if (S.rxOn) S.rx.push(b);
+  }
+}
+function frameIn(f) {
+  if (f.length < 4 || f[0] !== 0x7D || f[1] !== 0x50 || f[2] !== 0x46 || f[3] !== R_INFO) return;
+  const b = unpack7(f.slice(4));
+  if (b.length < 7 || b[0] !== 1) { foot('The FM-1 speaks another plush mic version: update one of them.', true); return; }
+  const was = S.info;
+  S.info = { ready: b[1], sr: RATES[b[2]] || 48000, fb: b[3] | b[4] << 8, n: Math.max(1, Math.min(4, b[5] || 2)), link: b[6] };
+  if (S.info.ready !== 0) foot('On the FM-1: settings › INPUT › PHONE (K2).');
+  else if (!was || was.ready !== 0) foot(S.stream ? 'Streaming to the FM-1.' : 'Connected. Tap start.');
+  if (S.stream && was && was.sr !== S.info.sr) restart();   /* the FM-1's tape rate changed */
+  showLink();
+}
+async function send(frame) {
+  for (const p of blePackets(frame, S.maxPkt)) {
+    try {
+      if (S.chr.writeValueWithoutResponse) await S.chr.writeValueWithoutResponse(p);
+      else await S.chr.writeValue(p);
+    } catch (e) {
+      if (S.maxPkt > 20 && p.length > 20) { S.maxPkt = S.maxPkt > 100 ? 100 : 20; return send(frame); }   /* a small link: smaller packets */
+      throw e;
+    }
+  }
+}
+function hello() { if (S.chr) send(sysex(C_HELLO)).catch(() => {}); S.helloT = performance.now(); }
+
+async function connect() {
+  if (!navigator.bluetooth) { app.classList.add('nobt-on'); return; }
+  foot('Pick the FM-1 in the list.');
+  try {
+    const dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [MIDI_SVC] }] });
+    foot('Connecting…');
+    const srv = await (await dev.gatt.connect()).getPrimaryService(MIDI_SVC);
+    const chr = await srv.getCharacteristic(MIDI_IO);
+    chr.addEventListener('characteristicvaluechanged', onNotify);
+    await chr.startNotifications();
+    dev.addEventListener('gattserverdisconnected', lost);
+    Object.assign(S, { dev, chr, info: null, maxPkt: 180 });
+    showLink();
+    hello();
+  } catch (e) {
+    if (e && e.name === 'NotFoundError') foot('No FM-1 picked. Is its INPUT set to PHONE?', true);
+    else foot('Couldn’t connect: ' + (e && e.message || e), true);
+  }
+}
+function lost() {
+  Object.assign(S, { chr: null, info: null, queue: [] });
+  showLink();
+  foot('The FM-1 went away. Tap connect again.', true);
+}
+
+/* ---- streaming ------------------------------------------------------------ */
+const WORKLET = `
+class PlushMic extends AudioWorkletProcessor {
+  constructor(o) {
+    super();
+    const p = o.processorOptions;
+    this.n = p.frame; this.step = sampleRate / p.rate; this.pos = 0; this.prev = 0;
+    this.buf = new Int16Array(this.n); this.k = 0;
+  }
+  process(inputs) {
+    const inp = inputs[0];
+    if (!inp || !inp.length) return true;
+    const a = inp[0], b = inp[1];
+    for (let i = 0; i < a.length; i++) {
+      const x = b ? (a[i] + b[i]) * 0.5 : a[i];
+      while (this.pos < 1) {                       /* linear resampling to the FM-1's rate */
+        let v = this.prev + (x - this.prev) * this.pos;
+        v = v > 1 ? 1 : v < -1 ? -1 : v;
+        this.buf[this.k++] = Math.round(v * 32767);
+        if (this.k === this.n) { this.port.postMessage(this.buf, [this.buf.buffer]); this.buf = new Int16Array(this.n); this.k = 0; }
+        this.pos += this.step;
+      }
+      this.pos -= 1; this.prev = x;
+    }
+    return true;
+  }
+}
+registerProcessor('plush-mic', PlushMic);`;
+
+function onFrame(pcm) {                  /* 10 ms at the FM-1's rate, from the worklet */
+  if (!S.chr || !S.info || S.info.ready !== 0) return;
+  S.frames.push(pcm);
+  if (S.frames.length < S.info.n) return;
+  const L = S.lc3, fb = S.info.fb, n = S.frames.length;
+  const data = new Uint8Array(n * fb);
+  for (let i = 0; i < n; i++) {
+    new Int16Array(L.memory.buffer, L.mic_pcm(), S.frameN).set(S.frames[i]);
+    if (L.mic_encode(fb)) { S.frames = []; return; }
+    data.set(new Uint8Array(L.memory.buffer, L.mic_out(), fb), i * fb);
+  }
+  S.frames = [];
+  const c = crc32(data), seq = S.seq;
+  S.seq = (S.seq + n) & 0xFFFF;
+  const body = [seq & 255, seq >> 8, RATES.indexOf(S.info.sr), fb & 255, fb >> 8, n, c & 255, c >>> 8 & 255, c >>> 16 & 255, c >>> 24, ...data];
+  S.queue.push(sysex(C_AUDIO, body));
+  while (S.queue.length > MAX_QUEUE) { S.queue.shift(); S.dropped++; S.wave.push(-1); }   /* the FM-1 conceals the gap */
+  pump();
+}
+async function pump() {
+  if (S.pumping) return;
+  S.pumping = true;
+  try {
+    while (S.queue.length && S.chr) { const f = S.queue.shift(); await send(f); S.sent++; }
+  } catch (e) {
+    foot('Sending failed: ' + (e && e.message || e), true);
+  }
+  S.pumping = false;
+}
+
+/* the route: on iOS the built-in mic shows up as "iPhone Microphone"; a Bluetooth
+   headset in call mode (HFP) names itself and drops the rate to 8 or 16 kHz */
 function readRoute(track, ctx) {
   const st = track.getSettings ? track.getSettings() : {};
   const rate = st.sampleRate || ctx.sampleRate;
@@ -168,60 +373,72 @@ function readRoute(track, ctx) {
   $('inName').textContent = builtIn ? 'iphone mic' : label.toLowerCase();
   $('inRate').textContent = Math.round(rate / 1000) + 'k';
   $('inRate').style.color = hfp ? 'var(--yellow)' : 'var(--dim)';
-  const chip = $('outChip');
-  chip.textContent = hfp ? 'hfp mono' : 'a2dp stereo';
-  chip.className = 'chip px ' + (hfp ? 'warn' : 'ok');
   return hfp;
 }
 
 async function start() {
   if (!window.isSecureContext || !navigator.mediaDevices) { foot('This page needs HTTPS to use the mic.', true); return; }
+  if (!S.chr) { foot('Connect the FM-1 first.', true); return; }
+  if (!S.info) { hello(); foot('Waiting for the FM-1 to answer…'); return; }
   foot('Starting…');
   try {
+    const L = await loadLc3();
+    S.frameN = L.mic_init(S.info.sr);
+    if (S.frameN <= 0) throw new Error('the encoder can’t do ' + S.info.sr + ' Hz');
     const stream = await navigator.mediaDevices.getUserMedia({ audio: {
       echoCancellation: !S.raw, noiseSuppression: !S.raw, autoGainControl: !S.raw, channelCount: { ideal: 2 } } });
-    const ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
+    const AC = window.AudioContext || window.webkitAudioContext;
+    let ctx;
+    try { ctx = new AC({ latencyHint: 'interactive', sampleRate: S.info.sr }); } catch { ctx = new AC({ latencyHint: 'interactive' }); }
     await ctx.resume();
+    await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' })));
     const src = ctx.createMediaStreamSource(stream);
     const gainNode = ctx.createGain();
     gainNode.gain.value = Math.pow(10, GAINS[S.gainIx] / 20);
-    src.connect(gainNode).connect(ctx.destination);
+    const node = new AudioWorkletNode(ctx, 'plush-mic', { numberOfOutputs: 1, outputChannelCount: [1],
+      processorOptions: { rate: S.info.sr, frame: S.frameN } });
+    node.port.onmessage = e => onFrame(e.data);
+    const sink = ctx.createGain(); sink.gain.value = 0;               /* pulls the graph; nothing is heard here */
+    src.connect(gainNode).connect(node).connect(sink).connect(ctx.destination);
     const track = stream.getAudioTracks()[0];
     const ch = (track.getSettings && track.getSettings().channelCount) || src.channelCount || 1;
     const split = ctx.createChannelSplitter(2);
     gainNode.connect(split);
-    const an = [0, 1].map(i => { const a = ctx.createAnalyser(); a.fftSize = 1024; split.connect(a, ch > 1 ? i : 0); return a; });
+    const an = [0, 1].map(i => { const a = ctx.createAnalyser(); a.fftSize = 1024; split.connect(a, ch > 1 ? i : 0); a.connect(sink); return a; });
     track.addEventListener('ended', () => { stop(); foot('The mic was taken by another app or the route changed.', true); });
-    Object.assign(S, { stream, ctx, gainNode, an, wave: [], hold: -Infinity });
+    Object.assign(S, { stream, ctx, gainNode, node, an, wave: [], hold: -Infinity, frames: [] });
     S.mono = readRoute(track, ctx);
-    setMode(S.mono && !S.ignoreHfp ? 'mono' : 'live', 'Locking the phone stops the mic. The screen stays awake.');
+    mode(S.mono && !S.ignoreHfp ? 'mono' : 'live');
+    showLink();
+    foot('Locking the phone stops the mic. The screen stays awake.');
     await keepAwake();
     loop();
   } catch (e) {
     stop();
-    foot(e && e.name === 'NotAllowedError' ? 'Mic access was blocked. Allow it in Settings › Safari › Microphone.' : 'Couldn’t start the mic: ' + (e && e.message || e), true);
+    foot(e && e.name === 'NotAllowedError' ? 'Mic access was blocked. Allow it in the browser’s settings.' : 'Couldn’t start the mic: ' + (e && e.message || e), true);
   }
 }
 
 function stop() {
   cancelAnimationFrame(S.raf);
+  if (S.node) S.node.port.onmessage = null;
   if (S.stream) S.stream.getTracks().forEach(t => t.stop());
   if (S.ctx) S.ctx.close().catch(() => {});
   if (S.wake) S.wake.release().catch(() => {});
-  Object.assign(S, { stream: null, ctx: null, gainNode: null, an: [], wake: null });
+  const was = !!S.stream;
+  Object.assign(S, { stream: null, ctx: null, gainNode: null, node: null, an: [], wake: null, frames: [], queue: [] });
+  if (was && S.chr) send(sysex(C_BYE)).catch(() => {});
   meters.forEach(m => drawMeter(m, 0));
   $('db').textContent = '—';
   $('inName').textContent = 'iphone mic'; $('inRate').textContent = '';
-  const chip = $('outChip'); chip.textContent = 'checked on start'; chip.className = 'chip px';
   clearWave();
-  setMode('ready', 'Keep this page open while you record.');
+  mode('ready');
+  showLink();
+  foot(S.chr ? 'Connected. Tap start.' : 'Keep this page open while you record.');
 }
-
 async function restart() { const was = !!S.stream; stop(); if (was) await start(); }
 
-async function keepAwake() {
-  try { if ('wakeLock' in navigator) S.wake = await navigator.wakeLock.request('screen'); } catch {}
-}
+async function keepAwake() { try { if ('wakeLock' in navigator) S.wake = await navigator.wakeLock.request('screen'); } catch {} }
 document.addEventListener('visibilitychange', async () => {
   if (document.visibilityState !== 'visible' || !S.ctx) return;
   const t = S.stream && S.stream.getAudioTracks()[0];
@@ -230,27 +447,8 @@ document.addEventListener('visibilitychange', async () => {
   await keepAwake();
 });
 
-/* waveform: one 2 px bar per frame, scrolling left */
-const cv = $('wave'), g = cv.getContext('2d');
-function sizeWave() { const r = cv.getBoundingClientRect(); cv.width = Math.round(r.width / 2); cv.height = Math.round(r.height / 2); }
-function clearWave() { S.wave = []; g.clearRect(0, 0, cv.width, cv.height); }
-function drawWave() {
-  const W = cv.width, H = cv.height, n = Math.floor((W - 12) / 2), mid = H >> 1;
-  g.clearRect(0, 0, W, H);
-  const xs = S.wave.slice(-n), x0 = W - 6 - xs.length * 2;
-  for (let k = 0; k < xs.length; k++) {
-    const h = Math.max(1, Math.round(Math.min(1, xs[k]) * (mid - 4)));
-    g.fillStyle = k >= xs.length - 6 ? '#7ef0c8' : '#9a9a9a';
-    g.fillRect(x0 + k * 2, mid - h, 1, h * 2);
-  }
-}
-
 const buf = new Float32Array(1024);
-function peakOf(a) {
-  a.getFloatTimeDomainData(buf);
-  let p = 0; for (let i = 0; i < buf.length; i++) { const v = Math.abs(buf[i]); if (v > p) p = v; }
-  return p;
-}
+function peakOf(a) { a.getFloatTimeDomainData(buf); let p = 0; for (let i = 0; i < buf.length; i++) { const v = Math.abs(buf[i]); if (v > p) p = v; } return p; }
 function loop() {
   S.raf = requestAnimationFrame(loop);
   if (!S.an.length) return;
@@ -262,13 +460,21 @@ function loop() {
   S.wave.push(Math.max(...pk));
   if (S.wave.length > 400) S.wave.splice(0, S.wave.length - 400);
   drawWave();
+  if (now - S.lastStat > 1000) {
+    S.lastStat = now;
+    if (S.chr && S.info && S.info.ready === 0) foot('Sent ' + S.sent + ' · dropped ' + S.dropped + '. Locking the phone stops the mic.');
+  }
 }
+setInterval(() => {                       /* ask again while the FM-1 hasn't answered or isn't on PHONE */
+  if (S.chr && (!S.info || S.info.ready !== 0) && performance.now() - S.helloT > 1500) hello();
+}, 500);
 
-/* controls */
+/* ---- controls ------------------------------------------------------------- */
+$('connect').onclick = connect;
 $('start').onclick = () => { S.ignoreHfp = false; start(); };
 $('stop').onclick = stop;
 $('retry').onclick = () => { S.ignoreHfp = false; restart(); };
-$('keep').onclick = () => { S.ignoreHfp = true; setMode('live'); };
+$('keep').onclick = () => { S.ignoreHfp = true; mode('live'); };
 $('raw').onclick = () => {
   S.raw = !S.raw;
   $('raw').setAttribute('aria-pressed', S.raw); $('rawV').textContent = S.raw ? 'on' : 'off';
@@ -282,6 +488,9 @@ $('gain').onclick = () => {
 };
 addEventListener('resize', () => { sizeWave(); drawWave(); });
 sizeWave();
+if (!navigator.bluetooth) app.classList.add('nobt-on');
+loadLc3().catch(e => foot('Couldn’t load the encoder: ' + e.message, true));
+window.__plushMic = S;                    /* (for tests) */
 </script>
 </body>
 </html>
