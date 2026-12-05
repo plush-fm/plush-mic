@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="robots" content="noindex, nofollow">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="plush mic">
+<meta name="theme-color" content="#1c1c1c">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<title>plush mic</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600&family=Silkscreen&display=swap" rel="stylesheet">
+<style>
+/* plush mic — iPhone mic → FM-1 over Bluetooth. Same palette as the firmware
+   and plush packs. SPDX-License-Identifier: GPL-3.0-only */
+:root { --ground:#1c1c1c; --panel:#2b2b2b; --chip:#3a3a3a; --ink:#e6e6e6; --dim:#b2b2b2; --faint:#7c7c7c;
+  --dash:#4e4e4e; --mint:#7ef0c8; --yellow:#ffd166; --red:#ff6b6b; --bar:#9a9a9a; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; background: var(--ground); color: var(--ink); }
+body { font-family: 'Inter Tight', system-ui, sans-serif; -webkit-user-select: none; user-select: none; overscroll-behavior: none; }
+.px { font-family: 'Silkscreen', monospace; font-size: 16px; line-height: 16px; text-transform: uppercase; font-weight: 400;
+  -webkit-font-smoothing: none; }
+main { max-width: 430px; min-height: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 16px;
+  padding: calc(env(safe-area-inset-top) + 24px) 20px calc(env(safe-area-inset-bottom) + 24px); }
+header { display: flex; justify-content: space-between; align-items: center; }
+h1 { margin: 0; }
+.status { display: flex; align-items: center; gap: 6px; color: var(--dim); }
+.status i { width: 8px; height: 8px; background: currentColor; display: none; }
+.live .status, .mono .status { color: var(--mint); } .mono .status { color: var(--yellow); }
+.live .status i, .mono .status i { display: block; animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.route { background: var(--panel); padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.row { display: flex; align-items: center; gap: 12px; }
+.row .k { width: 44px; color: var(--dim); flex: none; }
+.row .v { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; }
+.dash { height: 2px; background-image: linear-gradient(90deg, var(--dash) 50%, transparent 50%); background-size: 8px 2px; }
+.chip { padding: 4px 6px; background: var(--chip); color: var(--dim); white-space: nowrap; }
+.chip.ok { background: var(--mint); color: var(--ground); }
+.chip.warn { background: var(--yellow); color: var(--ground); }
+.meter { display: flex; flex-direction: column; gap: 8px; }
+.readout { display: flex; justify-content: space-between; align-items: baseline; }
+.db { font-weight: 600; font-size: 40px; line-height: 44px; font-variant-numeric: tabular-nums; color: var(--faint); }
+.live .db, .mono .db { color: var(--ink); }
+.db .px { color: var(--dim); }
+.cells { display: flex; gap: 2px; flex: 1; }
+.cells b { flex: 1 1 0; height: 18px; background: var(--panel); }
+.well { position: relative; height: 150px; background: repeating-conic-gradient(#232323 0 25%, #1f1f1f 0 50%) 0 0/4px 4px; }
+.well canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; }
+.well .px { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); background: var(--ground); padding: 4px 8px; color: var(--dim); }
+.live .well .px, .mono .well .px { display: none; }
+.warning { border: 2px solid var(--yellow); padding: 16px; display: none; flex-direction: column; gap: 12px; }
+.mono .warning { display: flex; }
+.warning p, .steps p { margin: 0; font-size: 15px; line-height: 21px; }
+.warning p + p { color: var(--dim); }
+.steps { display: flex; flex-direction: column; gap: 10px; padding: 0 2px; }
+.steps p { display: flex; gap: 12px; }
+.steps .px { color: var(--mint); flex: none; }
+.live .steps, .mono .steps { display: none; }
+.cells-grid { display: none; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.live .cells-grid { display: grid; }
+button { font: inherit; color: inherit; border: 0; border-radius: 0; cursor: pointer; }
+button:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+.cell { height: 56px; background: var(--panel); display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 6px; padding: 0 12px; }
+.cell .k { color: var(--dim); }
+.cell[aria-pressed="true"] { background: var(--chip); box-shadow: inset 0 0 0 2px var(--ink); }
+.grow { flex: 1; }
+.big { height: 72px; width: 100%; font-size: 24px; line-height: 24px; display: flex; align-items: center; justify-content: center; gap: 12px; }
+.go { background: var(--mint); color: var(--ground); }
+.stop { background: var(--panel); color: var(--ink); display: none; }
+.stop i { width: 16px; height: 16px; background: var(--red); }
+.live .go, .mono .go { display: none; } .live .stop { display: flex; }
+.pair { display: none; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.pair .big { font-size: 20px; }
+.mono .pair { display: grid; }
+.foot { margin: 0; text-align: center; font-size: 13px; line-height: 18px; color: var(--dim); min-height: 18px; }
+.foot.err { color: var(--red); }
+</style>
+</head>
+<body>
+<main id="app" class="ready">
+  <header>
+    <h1 class="px">plush mic</h1>
+    <span class="status px" id="status"><i></i><span id="statusText">v0.1</span></span>
+  </header>
+
+  <section class="route" aria-label="Audio route">
+    <div class="row"><span class="k px">in</span><span class="v px" id="inName">iphone mic</span><span class="px" id="inRate" style="color: var(--dim)"></span></div>
+    <div class="dash"></div>
+    <div class="row"><span class="k px">out</span><span class="v px">fm-1</span><span class="chip px" id="outChip">checked on start</span></div>
+  </section>
+
+  <section class="warning" aria-live="polite">
+    <span class="px" style="color: var(--yellow)">call quality</span>
+    <p>iOS switched to the Bluetooth headset mode: mono, about 16 kHz. Anything you sample now will sound thin.</p>
+    <p>This page can’t change that route. Forget the FM-1 in Bluetooth settings and pair it again, or use the native app, which can force stereo.</p>
+  </section>
+
+  <section class="meter" aria-label="Input level">
+    <div class="readout"><span class="px" style="color: var(--dim)">level</span>
+      <span class="db"><span id="db">—</span> <span class="px">db</span></span></div>
+    <div class="row" style="gap: 8px"><span class="px" style="width: 16px; color: var(--dim)">l</span><div class="cells" id="mL"></div></div>
+    <div class="row" style="gap: 8px"><span class="px" style="width: 16px; color: var(--dim)">r</span><div class="cells" id="mR"></div></div>
+  </section>
+
+  <div class="well"><canvas id="wave" aria-hidden="true"></canvas><span class="px">no signal</span></div>
+
+  <div class="steps">
+    <p><span class="px">1</span><span>Pair the FM-1 in iPhone Bluetooth settings and play something to check it.</span></p>
+    <p><span class="px">2</span><span>Tap start and allow the microphone.</span></p>
+    <p><span class="px">3</span><span>Arm a tape track on the FM-1 and record.</span></p>
+  </div>
+
+  <div class="cells-grid">
+    <button class="cell px" id="raw" aria-pressed="true"><span class="k">raw</span><span id="rawV">on</span></button>
+    <button class="cell px" id="gain"><span class="k">gain</span><span id="gainV">+0 db</span></button>
+  </div>
+
+  <div class="grow"></div>
+
+  <button class="big go px" id="start">start</button>
+  <button class="big stop px" id="stop"><i></i>stop</button>
+  <div class="pair">
+    <button class="big go px" id="retry" style="display: flex">try again</button>
+    <button class="big px" id="keep" style="background: var(--panel)">keep going</button>
+  </div>
+  <p class="foot" id="foot" aria-live="polite">Keep this page open while you record.</p>
+</main>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const app = $('app');
+const CELLS = 30, GAINS = [-6, 0, 6, 12];
+
+/* meters */
+const meters = [$('mL'), $('mR')].map(el => { for (let i = 0; i < CELLS; i++) el.appendChild(document.createElement('b')); return [...el.children]; });
+const cellCol = i => i < 21 ? '#7ef0c8' : i < 27 ? '#ffd166' : '#ff6b6b';
+function drawMeter(cells, frac) {
+  const n = Math.round(frac * CELLS);
+  for (let i = 0; i < CELLS; i++) cells[i].style.background = i < n ? cellCol(i) : '';
+}
+const dbToFrac = db => Math.max(0, Math.min(1, (db + 60) / 60));    /* -60 dB .. 0 dB */
+
+/* state */
+const S = { raw: true, gainIx: 1, stream: null, ctx: null, gainNode: null, an: [], mono: false,
+  wake: null, raf: 0, wave: [], hold: -Infinity, holdAt: 0, ignoreHfp: false };
+
+function setMode(m, text) {
+  app.className = m;
+  $('statusText').textContent = m === 'ready' ? 'v0.1' : 'live';
+  if (text !== undefined) foot(text);
+}
+function foot(text, err = false) { $('foot').textContent = text; $('foot').classList.toggle('err', err); }
+
+/* the route: on iOS the built-in mic shows up as "iPhone Microphone"; when a
+   Bluetooth device takes the mic (HFP, the headset profile) the label names
+   it and the rate drops to 8 or 16 kHz. */
+function readRoute(track, ctx) {
+  const st = track.getSettings ? track.getSettings() : {};
+  const rate = st.sampleRate || ctx.sampleRate;
+  const label = track.label || '';
+  const builtIn = !label || /iphone|ipad|built-?in|default|microphone$/i.test(label) && !/bluetooth|hands|headset/i.test(label);
+  const hfp = rate <= 24000 || !builtIn;
+  $('inName').textContent = builtIn ? 'iphone mic' : label.toLowerCase();
+  $('inRate').textContent = Math.round(rate / 1000) + 'k';
+  $('inRate').style.color = hfp ? 'var(--yellow)' : 'var(--dim)';
+  const chip = $('outChip');
+  chip.textContent = hfp ? 'hfp mono' : 'a2dp stereo';
+  chip.className = 'chip px ' + (hfp ? 'warn' : 'ok');
+  return hfp;
+}
+
+async function start() {
+  if (!window.isSecureContext || !navigator.mediaDevices) { foot('This page needs HTTPS to use the mic.', true); return; }
+  foot('Starting…');
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: {
+      echoCancellation: !S.raw, noiseSuppression: !S.raw, autoGainControl: !S.raw, channelCount: { ideal: 2 } } });
+    const ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
+    await ctx.resume();
+    const src = ctx.createMediaStreamSource(stream);
+    const gainNode = ctx.createGain();
+    gainNode.gain.value = Math.pow(10, GAINS[S.gainIx] / 20);
+    src.connect(gainNode).connect(ctx.destination);
+    const track = stream.getAudioTracks()[0];
+    const ch = (track.getSettings && track.getSettings().channelCount) || src.channelCount || 1;
+    const split = ctx.createChannelSplitter(2);
+    gainNode.connect(split);
+    const an = [0, 1].map(i => { const a = ctx.createAnalyser(); a.fftSize = 1024; split.connect(a, ch > 1 ? i : 0); return a; });
+    track.addEventListener('ended', () => { stop(); foot('The mic was taken by another app or the route changed.', true); });
+    Object.assign(S, { stream, ctx, gainNode, an, wave: [], hold: -Infinity });
+    S.mono = readRoute(track, ctx);
+    setMode(S.mono && !S.ignoreHfp ? 'mono' : 'live', 'Locking the phone stops the mic. The screen stays awake.');
+    await keepAwake();
+    loop();
+  } catch (e) {
+    stop();
+    foot(e && e.name === 'NotAllowedError' ? 'Mic access was blocked. Allow it in Settings › Safari › Microphone.' : 'Couldn’t start the mic: ' + (e && e.message || e), true);
+  }
+}
+
+function stop() {
+  cancelAnimationFrame(S.raf);
+  if (S.stream) S.stream.getTracks().forEach(t => t.stop());
+  if (S.ctx) S.ctx.close().catch(() => {});
+  if (S.wake) S.wake.release().catch(() => {});
+  Object.assign(S, { stream: null, ctx: null, gainNode: null, an: [], wake: null });
+  meters.forEach(m => drawMeter(m, 0));
+  $('db').textContent = '—';
+  $('inName').textContent = 'iphone mic'; $('inRate').textContent = '';
+  const chip = $('outChip'); chip.textContent = 'checked on start'; chip.className = 'chip px';
+  clearWave();
+  setMode('ready', 'Keep this page open while you record.');
+}
+
+async function restart() { const was = !!S.stream; stop(); if (was) await start(); }
+
+async function keepAwake() {
+  try { if ('wakeLock' in navigator) S.wake = await navigator.wakeLock.request('screen'); } catch {}
+}
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState !== 'visible' || !S.ctx) return;
+  const t = S.stream && S.stream.getAudioTracks()[0];
+  if (!t || t.readyState === 'ended') { stop(); foot('The mic stopped while the page was hidden. Tap start again.', true); return; }
+  try { await S.ctx.resume(); } catch {}
+  await keepAwake();
+});
+
+/* waveform: one 2 px bar per frame, scrolling left */
+const cv = $('wave'), g = cv.getContext('2d');
+function sizeWave() { const r = cv.getBoundingClientRect(); cv.width = Math.round(r.width / 2); cv.height = Math.round(r.height / 2); }
+function clearWave() { S.wave = []; g.clearRect(0, 0, cv.width, cv.height); }
+function drawWave() {
+  const W = cv.width, H = cv.height, n = Math.floor((W - 12) / 2), mid = H >> 1;
+  g.clearRect(0, 0, W, H);
+  const xs = S.wave.slice(-n), x0 = W - 6 - xs.length * 2;
+  for (let k = 0; k < xs.length; k++) {
+    const h = Math.max(1, Math.round(Math.min(1, xs[k]) * (mid - 4)));
+    g.fillStyle = k >= xs.length - 6 ? '#7ef0c8' : '#9a9a9a';
+    g.fillRect(x0 + k * 2, mid - h, 1, h * 2);
+  }
+}
+
+const buf = new Float32Array(1024);
+function peakOf(a) {
+  a.getFloatTimeDomainData(buf);
+  let p = 0; for (let i = 0; i < buf.length; i++) { const v = Math.abs(buf[i]); if (v > p) p = v; }
+  return p;
+}
+function loop() {
+  S.raf = requestAnimationFrame(loop);
+  if (!S.an.length) return;
+  const pk = S.an.map(peakOf), dbs = pk.map(p => p > 1e-5 ? 20 * Math.log10(p) : -Infinity);
+  dbs.forEach((d, i) => drawMeter(meters[i], dbToFrac(d)));
+  const top = Math.max(...dbs), now = performance.now();
+  if (top >= S.hold || now - S.holdAt > 700) { S.hold = top; S.holdAt = now; }
+  $('db').textContent = isFinite(S.hold) ? (S.hold > -0.05 ? '0.0' : S.hold.toFixed(1)) : '—';
+  S.wave.push(Math.max(...pk));
+  if (S.wave.length > 400) S.wave.splice(0, S.wave.length - 400);
+  drawWave();
+}
+
+/* controls */
+$('start').onclick = () => { S.ignoreHfp = false; start(); };
+$('stop').onclick = stop;
+$('retry').onclick = () => { S.ignoreHfp = false; restart(); };
+$('keep').onclick = () => { S.ignoreHfp = true; setMode('live'); };
+$('raw').onclick = () => {
+  S.raw = !S.raw;
+  $('raw').setAttribute('aria-pressed', S.raw); $('rawV').textContent = S.raw ? 'on' : 'off';
+  restart();                               /* the processing flags only apply to a new stream */
+};
+$('gain').onclick = () => {
+  S.gainIx = (S.gainIx + 1) % GAINS.length;
+  const db = GAINS[S.gainIx];
+  $('gainV').textContent = (db > 0 ? '+' : db < 0 ? '−' : '+') + Math.abs(db) + ' db';
+  if (S.gainNode) S.gainNode.gain.setTargetAtTime(Math.pow(10, db / 20), S.ctx.currentTime, 0.02);
+};
+addEventListener('resize', () => { sizeWave(); drawWave(); });
+sizeWave();
+</script>
+</body>
+</html>
